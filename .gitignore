@@ -1,0 +1,38 @@
+# Gradle & Android build outputs
+.gradle/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/app/.externalNativeBuild/
+android/local.properties
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.hprof
+captures/
+
+# Generated native libraries & CGo headers (built via scripts/build-android-core.ps1)
+android/app/src/main/jniLibs/**/*.so
+android/app/src/main/cpp/include/
+
+# Go build & test artifacts
+*.exe
+*.dll
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# IDE & OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
