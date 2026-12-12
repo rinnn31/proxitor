@@ -20,6 +20,15 @@ const (
 	ProxySOCKS5  ProxyType = "socks5"
 )
 
+// UDPPolicy controls how UDP traffic behaves when an upstream proxy protocol
+// does not natively support UDP (e.g., HTTP, HTTPS, SOCKS4, SOCKS4a).
+type UDPPolicy string
+
+const (
+	UDPPolicyBlock  UDPPolicy = "block"
+	UDPPolicyDirect UDPPolicy = "direct"
+)
+
 // Action defines the routing decision for a matched connection.
 type Action string
 
@@ -49,6 +58,10 @@ type ProxyConfig struct {
 	Password           string    `json:"password,omitempty"`
 	SNI                string    `json:"sni,omitempty"`
 	InsecureSkipVerify bool      `json:"insecure_skip_verify,omitempty"`
+	CustomCAPEM        string    `json:"custom_ca_pem,omitempty"`
+	UDPPolicy          UDPPolicy `json:"udp_policy,omitempty"` // fallback for non-UDP proxies; default "block"
+	DialTimeoutMs      int       `json:"dial_timeout_ms,omitempty"`
+	UDPIdleTimeoutSec  int       `json:"udp_idle_timeout_sec,omitempty"`
 }
 
 // DNSConfig configures DNS interception, FakeIP pool, and protected upstream resolution.
@@ -112,6 +125,15 @@ func (c *Config) ApplyDefaults() {
 		if p.ID == "" {
 			p.ID = fmt.Sprintf("proxy-%d", i+1)
 		}
+		if p.UDPPolicy == "" {
+			p.UDPPolicy = UDPPolicyBlock
+		}
+		if p.DialTimeoutMs <= 0 {
+			p.DialTimeoutMs = 10000
+		}
+		if p.UDPIdleTimeoutSec <= 0 {
+			p.UDPIdleTimeoutSec = 60
+		}
 	}
 	if c.DNS.FakeIPCIDR == "" {
 		c.DNS.FakeIPCIDR = "198.18.0.0/15"
@@ -162,6 +184,12 @@ func (c *Config) Validate() error {
 			}
 		default:
 			return fmt.Errorf("proxy %q unsupported type: %q", p.ID, p.Type)
+		}
+
+		switch p.UDPPolicy {
+		case UDPPolicyBlock, UDPPolicyDirect:
+		default:
+			return fmt.Errorf("proxy %q invalid udp_policy: %q", p.ID, p.UDPPolicy)
 		}
 	}
 
