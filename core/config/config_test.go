@@ -14,7 +14,7 @@ func TestParseJSONDefaultsAndValidate(t *testing.T) {
 			"fake_ip_enabled": true
 		},
 		"rules": [
-			{"action": "block", "domain_suffix": ["ads.example.com"]},
+			{"action": "block", "domain_suffix": ["ads.example.com"], "url_paths": ["/track/*"]},
 			{"action": "direct", "cidrs": ["10.0.0.0/8"]}
 		]
 	}`
@@ -31,6 +31,9 @@ func TestParseJSONDefaultsAndValidate(t *testing.T) {
 	}
 	if cfg.DNS.FakeIPCIDR != "198.18.0.0/15" {
 		t.Fatalf("expected default FakeIPCIDR, got %q", cfg.DNS.FakeIPCIDR)
+	}
+	if cfg.Rules[0].BlockStatus != 403 {
+		t.Fatalf("expected default block status 403, got %d", cfg.Rules[0].BlockStatus)
 	}
 }
 

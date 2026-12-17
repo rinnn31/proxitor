@@ -3,6 +3,8 @@ package engine
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
@@ -27,9 +29,12 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
 	"proxitor/core/config"
+	"proxitor/core/mitm"
 	"proxitor/core/platform"
 )
 
+// inMemTun connects a client-side gVisor stack to Proxitor's Engine TUN io.ReadWriteCloser,
+// simulating a real Android VpnService TUN device with raw IPv4 packets in pure Go!
 type inMemTun struct {
 	clientToEngine chan []byte
 	engineToClient chan []byte
@@ -69,6 +74,7 @@ func (t *inMemTun) Close() error {
 	return nil
 }
 
+// buildClientStack creates a virtual Android app TCP/IP stack at 10.10.0.2/24 wired to tun.
 func buildClientStack(t *testing.T, ctx context.Context, tun *inMemTun) *stack.Stack {
 	t.Helper()
 	s := stack.New(stack.Options{
@@ -87,6 +93,7 @@ func buildClientStack(t *testing.T, ctx context.Context, tun *inMemTun) *stack.S
 	}
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 
+	// Client stack -> TUN -> Proxitor Engine
 	go func() {
 		for {
 			pkt := ep.ReadContext(ctx)
@@ -106,6 +113,7 @@ func buildClientStack(t *testing.T, ctx context.Context, tun *inMemTun) *stack.S
 		}
 	}()
 
+	// Proxitor Engine -> TUN -> Client stack
 	go func() {
 		for {
 			select {
@@ -209,13 +217,29 @@ func startMockHTTPProxy(t *testing.T, domainMap map[string]string) (netip.AddrPo
 	return ln.Addr().(*net.TCPAddr).AddrPort(), &hits, func() { _ = ln.Close() }
 }
 
-func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
-	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestEndToEndFullTUNStackDNSFakeIPAndHTTPSMITM(t *testing.T) {
+	// 1. Start HTTPS Origin server for "service.app"
+	originCA, err := mitm.NewCAManager("", "", "", 8)
+	if err != nil {
+		t.Fatalf("origin CA: %v", err)
+	}
+	originLeaf, err := originCA.GetLeafCert("service.app")
+	if err != nil {
+		t.Fatalf("origin leaf: %v", err)
+	}
+	originSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ORIGIN:"+r.URL.Path)
 	}))
+	originSrv.EnableHTTP2 = true
+	originSrv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{*originLeaf},
+		NextProtos:   []string{"h2", "http/1.1"},
+	}
+	originSrv.StartTLS()
 	defer originSrv.Close()
 	originPort := uint16(originSrv.Listener.Addr().(*net.TCPAddr).Port)
 
+	// 2. Start Mock Upstream DNS & Mock HTTP Proxy
 	dnsAddr, stopDNS := startMockDNS(t, map[string][4]byte{
 		"service.app": {127, 0, 0, 1},
 	})
@@ -226,6 +250,7 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 	})
 	defer stopProxy()
 
+	// 3. Start Proxitor Engine wired to in-memory TUN
 	cfg := &config.Config{
 		MTU:            1500,
 		DefaultAction:  config.ActionProxy,
@@ -239,8 +264,14 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 			FakeIPCIDR:      "198.18.0.0/15",
 			UpstreamServers: []string{dnsAddr},
 		},
+		MITM: config.MITMConfig{
+			Enabled:        true,
+			DropQUICOnMITM: true,
+		},
 		Rules: []config.RuleConfig{
-			{ID: "proxy-service", Action: config.ActionProxy, ProxyID: "http1", Domains: []string{"service.app"}},
+			{ID: "block-ads", Action: config.ActionBlock, BlockStatus: 403, Domains: []string{"service.app"}, URLPaths: []string{"/ads/*"}},
+			{ID: "direct-cdn", Action: config.ActionDirect, Domains: []string{"service.app"}, URLPaths: []string{"/direct/*"}},
+			{ID: "proxy-api", Action: config.ActionProxy, ProxyID: "http1", Domains: []string{"service.app"}, URLPaths: []string{"/api/*"}},
 		},
 	}
 
@@ -249,6 +280,9 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("engine.New: %v", err)
 	}
+	upstreamPool := x509.NewCertPool()
+	upstreamPool.AppendCertsFromPEM(originCA.CertPEM())
+	eng.SetUpstreamRootCAs(upstreamPool)
 
 	tun := newInMemTun()
 	eng.StartWithReadWriteCloser(tun)
@@ -258,6 +292,7 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 	defer cancel()
 	clientStack := buildClientStack(t, ctx, tun)
 
+	// 4. Step 1: Virtual app queries DNS UDP/53 through TUN for "service.app" -> receives FakeIP!
 	dnsConn, err := gonet.DialUDP(clientStack, nil, &tcpip.FullAddress{
 		NIC:  1,
 		Addr: tcpip.AddrFrom4([4]byte{8, 8, 8, 8}),
@@ -273,7 +308,9 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 	}
 	rawQ, _ := qMsg.Pack()
 	_ = dnsConn.SetDeadline(time.Now().Add(3 * time.Second))
-	_, _ = dnsConn.Write(rawQ)
+	if _, err := dnsConn.Write(rawQ); err != nil {
+		t.Fatalf("write dns query through TUN: %v", err)
+	}
 	respBuf := make([]byte, 1024)
 	n, err := dnsConn.Read(respBuf)
 	_ = dnsConn.Close()
@@ -282,7 +319,9 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 	}
 
 	var dp dnsmessage.Parser
-	_, _ = dp.Start(respBuf[:n])
+	if _, err := dp.Start(respBuf[:n]); err != nil {
+		t.Fatalf("parse dns reply: %v", err)
+	}
 	_ = dp.SkipAllQuestions()
 	_, _ = dp.AnswerHeader()
 	aRec, err := dp.AResource()
@@ -290,6 +329,13 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 		t.Fatalf("parse A record: %v", err)
 	}
 	fakeIP := netip.AddrFrom4(aRec.A)
+	if !netip.MustParsePrefix("198.18.0.0/15").Contains(fakeIP) {
+		t.Fatalf("expected FakeIP in 198.18.0.0/15, got %v", fakeIP)
+	}
+
+	// 5. Step 2: Virtual app connects over raw TUN TCP to FakeIP:<originPort> with TLS trusting Proxitor CA!
+	mitmPool := x509.NewCertPool()
+	mitmPool.AppendCertsFromPEM(eng.CAManager().CertPEM())
 
 	httpClient := &http.Client{
 		Transport: &http.Transport{
@@ -300,20 +346,61 @@ func TestEndToEndTUNStackDNSFakeIPAndL4Routing(t *testing.T) {
 					Port: originPort,
 				}, ipv4.ProtocolNumber)
 			},
+			TLSClientConfig: &tls.Config{
+				ServerName: "service.app",
+				RootCAs:    mitmPool,
+			},
+			ForceAttemptHTTP2: true,
 		},
 	}
 	defer httpClient.CloseIdleConnections()
 
-	r, err := httpClient.Get("http://service.app:" + strconv.Itoa(int(originPort)) + "/ping")
+	base := "https://service.app:" + strconv.Itoa(int(originPort))
+
+	// /ads/pop -> BLOCK (403)
+	r1, err := httpClient.Get(base + "/ads/pop")
 	if err != nil {
-		t.Fatalf("TUN HTTP GET /ping: %v", err)
+		t.Fatalf("TUN HTTPS GET /ads/pop: %v", err)
 	}
-	body, _ := io.ReadAll(r.Body)
-	_ = r.Body.Close()
-	if r.StatusCode != 200 || string(body) != "ORIGIN:/ping" {
-		t.Fatalf("unexpected response: %d %q", r.StatusCode, string(body))
+	_ = r1.Body.Close()
+	if r1.StatusCode != 403 {
+		t.Fatalf("expected 403 blocked through TUN, got %d", r1.StatusCode)
+	}
+
+	// /direct/video -> DIRECT (200, proxyHits == 0)
+	r2, err := httpClient.Get(base + "/direct/video")
+	if err != nil {
+		t.Fatalf("TUN HTTPS GET /direct/video: %v", err)
+	}
+	b2, _ := io.ReadAll(r2.Body)
+	_ = r2.Body.Close()
+	if r2.StatusCode != 200 || string(b2) != "ORIGIN:/direct/video" {
+		t.Fatalf("expected direct 200 through TUN, got %d %q", r2.StatusCode, string(b2))
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("expected 0 proxy hits for /direct/video, got %d", proxyHits.Load())
+	}
+
+	// /api/profile -> PROXY (200, proxyHits >= 1)
+	r3, err := httpClient.Get(base + "/api/profile")
+	if err != nil {
+		t.Fatalf("TUN HTTPS GET /api/profile: %v", err)
+	}
+	b3, _ := io.ReadAll(r3.Body)
+	_ = r3.Body.Close()
+	if r3.StatusCode != 200 || string(b3) != "ORIGIN:/api/profile" {
+		t.Fatalf("expected proxy 200 through TUN, got %d %q", r3.StatusCode, string(b3))
 	}
 	if proxyHits.Load() < 1 {
-		t.Fatalf("expected proxy hit >= 1, got %d", proxyHits.Load())
+		t.Fatalf("expected proxy hit >= 1 for /api/profile, got %d", proxyHits.Load())
+	}
+
+	// 6. Verify Telemetry Stats & ProtectFd
+	st := eng.Stats()
+	if !st.Running || st.MITMCount < 1 || st.BlockedCount < 1 || st.BytesUp == 0 || st.BytesDown == 0 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if bridge.ProtectCount.Load() < 2 {
+		t.Fatalf("expected ProtectFd called on outbound DNS/Direct/Proxy sockets, got %d", bridge.ProtectCount.Load())
 	}
 }

@@ -121,7 +121,7 @@ func TestDNSServerFakeIPBlockingBypassAndSniffing(t *testing.T) {
 		},
 		Rules: []config.RuleConfig{
 			{ID: "blk-ads", Action: config.ActionBlock, DomainSuffix: []string{"ads.bad"}},
-			{ID: "direct-port", Action: config.ActionBlock, Domains: []string{"app.example.com"}, Ports: []string{"8443"}},
+			{ID: "blk-path", Action: config.ActionBlock, Domains: []string{"app.example.com"}, URLPaths: []string{"/ads/*"}},
 		},
 	}
 	cfg.ApplyDefaults()

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"proxitor/core/config"
 	"proxitor/core/dns"
+	"proxitor/core/mitm"
 	"proxitor/core/netstack"
 	"proxitor/core/outbound"
 	"proxitor/core/platform"
@@ -34,10 +36,11 @@ type Stats struct {
 	TotalTCP     int64 `json:"total_tcp"`
 	TotalUDP     int64 `json:"total_udp"`
 	BlockedCount int64 `json:"blocked_count"`
+	MITMCount    int64 `json:"mitm_count"`
 	UptimeSec    int64 `json:"uptime_sec"`
 }
 
-// Engine orchestrates Netstack, DNS, Sniffer, Rule Engine, and Outbound Dialers.
+// Engine orchestrates Netstack, DNS, Sniffer, Selective MITM, Rule Engine, and Outbound Dialers.
 type Engine struct {
 	cfg      *config.Config
 	bridge   platform.Bridge
@@ -47,6 +50,8 @@ type Engine struct {
 	dnsSrv   *dns.Server
 	rules    *router.Engine
 	dialers  *outbound.Registry
+	ca       *mitm.CAManager
+	mitmH    *mitm.Handler
 	ns       *netstack.Stack
 
 	ctx       context.Context
@@ -111,6 +116,16 @@ func New(cfg *config.Config, bridge platform.Bridge) (*Engine, error) {
 
 	dnsSrv := dns.NewServer(cfg.DNS, pool, resolver, rules, bridge)
 
+	var ca *mitm.CAManager
+	if cfg.MITM.Enabled {
+		ca, err = mitm.NewCAManager(cfg.MITM.CADir, cfg.MITM.CACertPEM, cfg.MITM.CAKeyPEM, cfg.MITM.MaxCertCacheSize)
+		if err != nil {
+			_ = dialers.Close()
+			return nil, fmt.Errorf("init mitm ca: %w", err)
+		}
+	}
+	mitmH := mitm.NewHandler(ca, cfg.MITM, rules, dialers, bridge)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	eng := &Engine{
 		cfg:      cfg,
@@ -121,12 +136,15 @@ func New(cfg *config.Config, bridge platform.Bridge) (*Engine, error) {
 		dnsSrv:   dnsSrv,
 		rules:    rules,
 		dialers:  dialers,
+		ca:       ca,
+		mitmH:    mitmH,
 		ctx:      ctx,
 		cancel:   cancel,
 	}
 
 	ns, err := netstack.New(cfg.MTU, eng)
 	if err != nil {
+		mitmH.Close()
 		_ = dialers.Close()
 		cancel()
 		return nil, err
@@ -159,6 +177,16 @@ func (e *Engine) StartWithReadWriteCloser(tun io.ReadWriteCloser) {
 // Netstack exposes the underlying gVisor Stack (primarily for automated tests).
 func (e *Engine) Netstack() *netstack.Stack { return e.ns }
 
+// CAManager exposes the Root CA manager (nil when MITM is disabled).
+func (e *Engine) CAManager() *mitm.CAManager { return e.ca }
+
+// SetUpstreamRootCAs configures custom upstream TLS root CAs for MITM upstream requests (for testing).
+func (e *Engine) SetUpstreamRootCAs(pool *x509.CertPool) {
+	if e.mitmH != nil {
+		e.mitmH.SetUpstreamRootCAs(pool)
+	}
+}
+
 // ReloadRules hot-reloads rules from JSON without interrupting the VPN tunnel.
 func (e *Engine) ReloadRules(rulesJSON []byte) error {
 	var rules []config.RuleConfig
@@ -169,12 +197,19 @@ func (e *Engine) ReloadRules(rulesJSON []byte) error {
 		if rules[i].ID == "" {
 			rules[i].ID = fmt.Sprintf("rule-%d", i+1)
 		}
+		if rules[i].Action == config.ActionBlock && rules[i].BlockStatus == 0 {
+			rules[i].BlockStatus = 403
+		}
 	}
-	return e.rules.Reload(rules, e.cfg.DefaultAction, e.cfg.DefaultProxyID)
+	return e.rules.Reload(rules, e.cfg.MITM, e.cfg.DefaultAction, e.cfg.DefaultProxyID)
 }
 
 // Stats returns a point-in-time telemetry snapshot.
 func (e *Engine) Stats() Stats {
+	mitmSessions, mitmBlocked := int64(0), int64(0)
+	if e.mitmH != nil {
+		mitmSessions, mitmBlocked = e.mitmH.Stats()
+	}
 	var uptime int64
 	if e.running.Load() && !e.startTime.IsZero() {
 		uptime = int64(time.Since(e.startTime).Seconds())
@@ -187,12 +222,13 @@ func (e *Engine) Stats() Stats {
 		ActiveUDP:    e.activeUDP.Load(),
 		TotalTCP:     e.totalTCP.Load(),
 		TotalUDP:     e.totalUDP.Load(),
-		BlockedCount: e.blockedCount.Load(),
+		BlockedCount: e.blockedCount.Load() + mitmBlocked,
+		MITMCount:    mitmSessions,
 		UptimeSec:    uptime,
 	}
 }
 
-// Stop gracefully terminates the TUN pump, Netstack, and outbound dialers.
+// Stop gracefully terminates the TUN pump, Netstack, MITM transports, and outbound dialers.
 func (e *Engine) Stop() {
 	e.stopOnce.Do(func() {
 		e.running.Store(false)
@@ -200,6 +236,9 @@ func (e *Engine) Stop() {
 		e.ns.Close()
 		if e.pumpDone != nil {
 			<-e.pumpDone
+		}
+		if e.mitmH != nil {
+			e.mitmH.Close()
 		}
 		if e.dialers != nil {
 			_ = e.dialers.Close()
@@ -231,6 +270,20 @@ func (e *Engine) HandleTCP(rawConn net.Conn, tuple netstack.Tuple) {
 		protoName = "https"
 	}
 
+	meta := mitm.ConnMeta{
+		AppPackage: appPkg,
+		AppUID:     uid,
+		Domain:     domain,
+		DstIP:      tuple.DstIP,
+		DstPort:    tuple.DstPort,
+	}
+
+	// 1. Plaintext HTTP -> per-request URL/Path L7 router
+	if sniffRes.Protocol == sniffer.ProtoHTTP {
+		e.mitmH.HandleHTTP(e.ctx, peeked, meta)
+		return
+	}
+
 	matchCtx := router.MatchContext{
 		AppPackage: appPkg,
 		AppUID:     uid,
@@ -240,6 +293,13 @@ func (e *Engine) HandleTCP(rawConn net.Conn, tuple netstack.Tuple) {
 		Protocol:   protoName,
 	}
 
+	// 2. HTTPS Selective MITM -> per-request/stream URL/Path L7 router (H1/H2/WS)
+	if sniffRes.Protocol == sniffer.ProtoTLS && e.ca != nil && e.rules.ShouldMITM(matchCtx) {
+		e.mitmH.HandleTLS(e.ctx, peeked, meta)
+		return
+	}
+
+	// 3. L4 / SNI Passthrough Routing (BLOCK / DIRECT / PROXY)
 	defer peeked.Close()
 	decision := e.rules.Match(matchCtx)
 
@@ -327,7 +387,25 @@ func (e *Engine) HandleUDP(conn net.Conn, tuple netstack.Tuple) {
 		Protocol:   "udp",
 	}
 
-	// 2. Evaluate Rule Engine
+	// 2. Drop QUIC (UDP/443) for MITM-targeted hosts so clients fall back cleanly to HTTP/2 over TCP
+	if e.rules.ShouldDropQUIC(matchCtx) {
+		e.blockedCount.Add(1)
+		e.bridge.EmitEvent(platform.TrafficEvent{
+			TimestampMs: time.Now().UnixMilli(),
+			Protocol:    "udp",
+			Action:      string(config.ActionBlock),
+			RuleID:      "mitm-drop-quic",
+			AppUID:      uid,
+			AppPackage:  appPkg,
+			Host:        domain,
+			DstIP:       tuple.DstIP.String(),
+			DstPort:     tuple.DstPort,
+			Detail:      "QUIC dropped for MITM fallback",
+		})
+		return
+	}
+
+	// 3. Evaluate Rule Engine
 	decision := e.rules.Match(matchCtx)
 	if decision.Action == config.ActionBlock {
 		e.blockedCount.Add(1)

@@ -29,7 +29,7 @@ const (
 	UDPPolicyDirect UDPPolicy = "direct"
 )
 
-// Action defines the routing decision for a matched connection.
+// Action defines the routing decision for a matched connection or HTTP request.
 type Action string
 
 const (
@@ -45,6 +45,7 @@ type Config struct {
 	DefaultProxyID string        `json:"default_proxy_id"`
 	Proxies        []ProxyConfig `json:"proxies"`
 	DNS            DNSConfig     `json:"dns"`
+	MITM           MITMConfig    `json:"mitm"`
 	Rules          []RuleConfig  `json:"rules"`
 }
 
@@ -68,26 +69,44 @@ type ProxyConfig struct {
 type DNSConfig struct {
 	Enabled         bool     `json:"enabled"`
 	FakeIPEnabled   bool     `json:"fake_ip_enabled"`
-	FakeIPCIDR      string   `json:"fake_ip_cidr,omitempty"`     // default "198.18.0.0/15"
-	FakeIPBypass    []string `json:"fake_ip_bypass,omitempty"`   // domain suffixes bypassing FakeIP
-	UpstreamServers []string `json:"upstream_servers,omitempty"` // e.g. ["1.1.1.1:53", "8.8.8.8:53"]
+	FakeIPCIDR      string   `json:"fake_ip_cidr,omitempty"`      // default "198.18.0.0/15"
+	FakeIPBypass    []string `json:"fake_ip_bypass,omitempty"`    // domain suffixes bypassing FakeIP
+	UpstreamServers []string `json:"upstream_servers,omitempty"`  // e.g. ["1.1.1.1:53", "8.8.8.8:53"]
 	QueryTimeoutMs  int      `json:"query_timeout_ms,omitempty"`
+}
+
+// MITMConfig controls Selective (or optional Global) TLS MITM for HTTPS URL/Path filtering.
+type MITMConfig struct {
+	Enabled                 bool     `json:"enabled"`
+	GlobalMode              bool     `json:"global_mode,omitempty"`
+	CADir                   string   `json:"ca_dir,omitempty"`
+	CACertPEM               string   `json:"ca_cert_pem,omitempty"`
+	CAKeyPEM                string   `json:"ca_key_pem,omitempty"`
+	IncludeDomains          []string `json:"include_domains,omitempty"`
+	ExcludeDomains          []string `json:"exclude_domains,omitempty"`
+	DropQUICOnMITM          bool     `json:"drop_quic_on_mitm"`
+	AutoBypassPinningErrors bool     `json:"auto_bypass_pinning_errors"`
+	InsecureUpstream        bool     `json:"insecure_upstream,omitempty"`
+	MaxCertCacheSize        int      `json:"max_cert_cache_size,omitempty"`
 }
 
 // RuleConfig defines a single traffic routing rule evaluated top-to-bottom.
 // All specified match fields within a rule are AND-combined.
 type RuleConfig struct {
-	ID           string   `json:"id"`
-	Enabled      *bool    `json:"enabled,omitempty"` // nil treated as true
-	Action       Action   `json:"action"`            // proxy | direct | block
-	ProxyID      string   `json:"proxy_id,omitempty"`
-	Apps         []string `json:"apps,omitempty"`    // package names
-	Domains      []string `json:"domains,omitempty"` // exact domain
-	DomainSuffix []string `json:"domain_suffix,omitempty"`
-	DomainRegex  []string `json:"domain_regex,omitempty"`
-	CIDRs        []string `json:"cidrs,omitempty"`
-	Ports        []string `json:"ports,omitempty"`     // "443" or "8000-9000"
-	Protocols    []string `json:"protocols,omitempty"` // tcp, udp, http, https
+	ID            string   `json:"id"`
+	Enabled       *bool    `json:"enabled,omitempty"` // nil treated as true
+	Action        Action   `json:"action"`            // proxy | direct | block
+	ProxyID       string   `json:"proxy_id,omitempty"`
+	BlockStatus   int      `json:"block_status,omitempty"` // HTTP status (e.g. 403) when blocking L7
+	Apps          []string `json:"apps,omitempty"`         // package names
+	Domains       []string `json:"domains,omitempty"`      // exact domain
+	DomainSuffix  []string `json:"domain_suffix,omitempty"`
+	DomainRegex   []string `json:"domain_regex,omitempty"`
+	CIDRs         []string `json:"cidrs,omitempty"`
+	Ports         []string `json:"ports,omitempty"`     // "443" or "8000-9000"
+	Protocols     []string `json:"protocols,omitempty"` // tcp, udp, http, https
+	URLPaths      []string `json:"url_paths,omitempty"` // prefix "/api/", glob "/ads/*", or "regex:^/v[0-9]+"
+	Methods       []string `json:"methods,omitempty"`   // GET, POST, ...
 }
 
 // IsEnabled returns true unless Enabled is explicitly set to false.
@@ -144,11 +163,17 @@ func (c *Config) ApplyDefaults() {
 	if c.DNS.QueryTimeoutMs <= 0 {
 		c.DNS.QueryTimeoutMs = 4000
 	}
+	if c.MITM.MaxCertCacheSize <= 0 {
+		c.MITM.MaxCertCacheSize = 256
+	}
 	for i := range c.Rules {
 		if c.Rules[i].ID == "" {
 			c.Rules[i].ID = fmt.Sprintf("rule-%d", i+1)
 		}
 		c.Rules[i].Action = Action(strings.ToLower(strings.TrimSpace(string(c.Rules[i].Action))))
+		if c.Rules[i].Action == ActionBlock && c.Rules[i].BlockStatus == 0 {
+			c.Rules[i].BlockStatus = 403
+		}
 	}
 }
 
