@@ -297,6 +297,25 @@ public final class Models {
         public String detail = "";
     }
 
+    public static class ProxyTestRequest {
+        public ProxyProfile proxy;
+        @SerializedName("target_host")
+        public String targetHost = "1.1.1.1";
+        @SerializedName("target_port")
+        public int targetPort = 80;
+
+        public ProxyTestRequest(ProxyProfile proxy) {
+            this.proxy = proxy;
+        }
+    }
+
+    public static class ProxyTestResult {
+        public boolean ok = false;
+        @SerializedName("latency_ms")
+        public long latencyMs = 0;
+        public String error = "";
+    }
+
     public static List<String> safeList(List<String> list) {
         return list != null ? list : Collections.emptyList();
     }
