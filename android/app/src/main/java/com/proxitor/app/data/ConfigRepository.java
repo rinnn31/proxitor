@@ -4,18 +4,25 @@ import android.content.Context;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.reflect.TypeToken;
 import com.proxitor.app.data.Models.AppConfigState;
+import com.proxitor.app.data.Models.RuleConfig;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public class ConfigRepository {
     public static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
             .create();
+
+    private static final Type RULE_LIST_TYPE = new TypeToken<List<RuleConfig>>() {}.getType();
 
     private final Context context;
 
@@ -63,6 +70,32 @@ public class ConfigRepository {
             writeFileText(getConfigFile(), raw);
         } catch (Exception ignored) {
         }
+    }
+
+    public static String exportRulesJson(List<RuleConfig> rules) {
+        return GSON.toJson(rules != null ? rules : new ArrayList<RuleConfig>());
+    }
+
+    public static List<RuleConfig> parseRulesJson(String raw) {
+        List<RuleConfig> parsed = GSON.fromJson(raw, RULE_LIST_TYPE);
+        if (parsed == null) {
+            throw new IllegalArgumentException("JSON must be an array of rules");
+        }
+        for (RuleConfig r : parsed) {
+            if (r.id == null) r.id = "";
+            if (r.action == null || r.action.isEmpty()) r.action = "block";
+            if (r.proxyId == null) r.proxyId = "";
+            if (r.apps == null) r.apps = new ArrayList<>();
+            if (r.domains == null) r.domains = new ArrayList<>();
+            if (r.domainSuffix == null) r.domainSuffix = new ArrayList<>();
+            if (r.domainRegex == null) r.domainRegex = new ArrayList<>();
+            if (r.cidrs == null) r.cidrs = new ArrayList<>();
+            if (r.ports == null) r.ports = new ArrayList<>();
+            if (r.protocols == null) r.protocols = new ArrayList<>();
+            if (r.urlPaths == null) r.urlPaths = new ArrayList<>();
+            if (r.methods == null) r.methods = new ArrayList<>();
+        }
+        return parsed;
     }
 
     private static String readFileText(File file) throws IOException {

@@ -11,6 +11,27 @@ public final class Models {
     private Models() {
     }
 
+    public enum AppFilterMode {
+        ALL,
+        INCLUDE,
+        EXCLUDE
+    }
+
+    public static class AppFilterConfig {
+        public AppFilterMode mode = AppFilterMode.EXCLUDE;
+        public List<String> packages = new ArrayList<>();
+
+        public AppFilterConfig() {
+        }
+
+        public AppFilterConfig copy() {
+            AppFilterConfig c = new AppFilterConfig();
+            c.mode = this.mode != null ? this.mode : AppFilterMode.EXCLUDE;
+            c.packages = this.packages != null ? new ArrayList<>(this.packages) : new ArrayList<>();
+            return c;
+        }
+    }
+
     public static class ProxyProfile {
         public String id = "";
         public String name = "";
@@ -196,6 +217,7 @@ public final class Models {
         public DNSConfig dns = new DNSConfig();
         public MITMConfig mitm = new MITMConfig();
         public List<RuleConfig> rules;
+        public AppFilterConfig appFilter = new AppFilterConfig();
 
         public AppConfigState() {
             proxies = new ArrayList<>();
@@ -216,6 +238,9 @@ public final class Models {
             if (dns == null) dns = new DNSConfig();
             if (mitm == null) mitm = new MITMConfig();
             if (rules == null) rules = new ArrayList<>();
+            if (appFilter == null) appFilter = new AppFilterConfig();
+            if (appFilter.mode == null) appFilter.mode = AppFilterMode.EXCLUDE;
+            if (appFilter.packages == null) appFilter.packages = new ArrayList<>();
             for (RuleConfig r : rules) {
                 if (r.apps == null) r.apps = new ArrayList<>();
                 if (r.domains == null) r.domains = new ArrayList<>();

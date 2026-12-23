@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.VpnService;
 import android.os.Build;
@@ -14,6 +15,7 @@ import android.system.OsConstants;
 
 import com.proxitor.app.data.ConfigRepository;
 import com.proxitor.app.data.Models.AppConfigState;
+import com.proxitor.app.data.Models.AppFilterMode;
 import com.proxitor.app.data.Models.EngineConfig;
 import com.proxitor.app.data.Models.EngineStats;
 import com.proxitor.app.data.Models.ProxyProfile;
@@ -36,6 +38,7 @@ public class ProxitorVpnService extends VpnService {
 
     public static final String ACTION_START = "com.proxitor.app.ACTION_START";
     public static final String ACTION_STOP = "com.proxitor.app.ACTION_STOP";
+    public static final String ACTION_RELOAD_RULES = "com.proxitor.app.ACTION_RELOAD_RULES";
 
     private static final String CHANNEL_ID = "proxitor_vpn_channel";
     private static final int NOTIFICATION_ID = 1001;
@@ -57,6 +60,15 @@ public class ProxitorVpnService extends VpnService {
                 stopSelf();
             });
             return START_NOT_STICKY;
+        }
+        if (ACTION_RELOAD_RULES.equals(action)) {
+            worker.execute(() -> {
+                ConfigRepository repo = new ConfigRepository(ProxitorVpnService.this);
+                AppConfigState state = repo.load();
+                String rulesJson = ConfigRepository.exportRulesJson(state.rules);
+                ProxitorNative.nativeReloadRules(rulesJson);
+            });
+            return START_STICKY;
         }
         startForeground(NOTIFICATION_ID, buildNotification("Starting Proxitor tunnel..."));
         worker.execute(this::startTunnel);
@@ -80,9 +92,41 @@ public class ProxitorVpnService extends VpnService {
             builder.setMetered(false);
         }
 
-        try {
-            builder.addDisallowedApplication(getPackageName());
-        } catch (Exception ignored) {
+        // Apply OS-level Include/Exclude app filter safely (mutually exclusive per Android API).
+        AppFilterMode mode = appState.appFilter.mode;
+        if (mode == AppFilterMode.INCLUDE) {
+            boolean addedAny = false;
+            for (String pkg : appState.appFilter.packages) {
+                if (getPackageName().equals(pkg)) continue;
+                try {
+                    builder.addAllowedApplication(pkg);
+                    addedAny = true;
+                } catch (PackageManager.NameNotFoundException ignored) {
+                }
+            }
+            if (!addedAny) {
+                try {
+                    builder.addDisallowedApplication(getPackageName());
+                } catch (Exception ignored) {
+                }
+            }
+        } else if (mode == AppFilterMode.EXCLUDE) {
+            try {
+                builder.addDisallowedApplication(getPackageName());
+            } catch (Exception ignored) {
+            }
+            for (String pkg : appState.appFilter.packages) {
+                if (getPackageName().equals(pkg)) continue;
+                try {
+                    builder.addDisallowedApplication(pkg);
+                } catch (PackageManager.NameNotFoundException ignored) {
+                }
+            }
+        } else {
+            try {
+                builder.addDisallowedApplication(getPackageName());
+            } catch (Exception ignored) {
+            }
         }
 
         ParcelFileDescriptor tun = builder.establish();

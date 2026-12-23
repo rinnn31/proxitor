@@ -35,6 +35,8 @@ public class MainActivity extends AppCompatActivity {
     private Fragment activeFragment;
     private HomeFragment homeFragment;
     private ProxiesFragment proxiesFragment;
+    private RulesFragment rulesFragment;
+    private AppsFragment appsFragment;
 
     private final ActivityResultLauncher<Intent> vpnPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -68,8 +70,12 @@ public class MainActivity extends AppCompatActivity {
         if (savedInstanceState == null) {
             homeFragment = new HomeFragment();
             proxiesFragment = new ProxiesFragment();
+            rulesFragment = new RulesFragment();
+            appsFragment = new AppsFragment();
 
             getSupportFragmentManager().beginTransaction()
+                    .add(R.id.fragmentContainer, appsFragment, "apps").hide(appsFragment)
+                    .add(R.id.fragmentContainer, rulesFragment, "rules").hide(rulesFragment)
                     .add(R.id.fragmentContainer, proxiesFragment, "proxies").hide(proxiesFragment)
                     .add(R.id.fragmentContainer, homeFragment, "home")
                     .commit();
@@ -77,6 +83,8 @@ public class MainActivity extends AppCompatActivity {
         } else {
             homeFragment = (HomeFragment) getSupportFragmentManager().findFragmentByTag("home");
             proxiesFragment = (ProxiesFragment) getSupportFragmentManager().findFragmentByTag("proxies");
+            rulesFragment = (RulesFragment) getSupportFragmentManager().findFragmentByTag("rules");
+            appsFragment = (AppsFragment) getSupportFragmentManager().findFragmentByTag("apps");
             activeFragment = homeFragment;
         }
 
@@ -87,6 +95,12 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             } else if (id == R.id.nav_proxies) {
                 switchTab(proxiesFragment, "Proxitor • Proxies");
+                return true;
+            } else if (id == R.id.nav_rules) {
+                switchTab(rulesFragment, "Proxitor • Rules");
+                return true;
+            } else if (id == R.id.nav_apps) {
+                switchTab(appsFragment, "Proxitor • Apps");
                 return true;
             }
             return false;
@@ -120,7 +134,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void notifyAllFragments() {
-        Fragment[] all = {homeFragment, proxiesFragment};
+        Fragment[] all = {homeFragment, proxiesFragment, rulesFragment, appsFragment};
         for (Fragment f : all) {
             if (f instanceof Refreshable && f.isAdded()) {
                 ((Refreshable) f).refreshUi();
@@ -139,6 +153,10 @@ public class MainActivity extends AppCompatActivity {
 
     public void stopVpn() {
         launchVpnService(ProxitorVpnService.ACTION_STOP);
+    }
+
+    public void hotReloadRules() {
+        launchVpnService(ProxitorVpnService.ACTION_RELOAD_RULES);
     }
 
     private void launchVpnService(String action) {
