@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
@@ -12,6 +13,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentTransaction;
 
@@ -21,6 +23,8 @@ import com.proxitor.app.R;
 import com.proxitor.app.data.ConfigRepository;
 import com.proxitor.app.data.Models.AppConfigState;
 import com.proxitor.app.vpn.ProxitorVpnService;
+
+import java.io.File;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -37,6 +41,7 @@ public class MainActivity extends AppCompatActivity {
     private ProxiesFragment proxiesFragment;
     private RulesFragment rulesFragment;
     private AppsFragment appsFragment;
+    private LogsAndCaFragment logsFragment;
 
     private final ActivityResultLauncher<Intent> vpnPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -72,8 +77,10 @@ public class MainActivity extends AppCompatActivity {
             proxiesFragment = new ProxiesFragment();
             rulesFragment = new RulesFragment();
             appsFragment = new AppsFragment();
+            logsFragment = new LogsAndCaFragment();
 
             getSupportFragmentManager().beginTransaction()
+                    .add(R.id.fragmentContainer, logsFragment, "logs").hide(logsFragment)
                     .add(R.id.fragmentContainer, appsFragment, "apps").hide(appsFragment)
                     .add(R.id.fragmentContainer, rulesFragment, "rules").hide(rulesFragment)
                     .add(R.id.fragmentContainer, proxiesFragment, "proxies").hide(proxiesFragment)
@@ -85,6 +92,7 @@ public class MainActivity extends AppCompatActivity {
             proxiesFragment = (ProxiesFragment) getSupportFragmentManager().findFragmentByTag("proxies");
             rulesFragment = (RulesFragment) getSupportFragmentManager().findFragmentByTag("rules");
             appsFragment = (AppsFragment) getSupportFragmentManager().findFragmentByTag("apps");
+            logsFragment = (LogsAndCaFragment) getSupportFragmentManager().findFragmentByTag("logs");
             activeFragment = homeFragment;
         }
 
@@ -101,6 +109,9 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             } else if (id == R.id.nav_apps) {
                 switchTab(appsFragment, "Proxitor • Apps");
+                return true;
+            } else if (id == R.id.nav_logs) {
+                switchTab(logsFragment, "Proxitor • Logs");
                 return true;
             }
             return false;
@@ -134,12 +145,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void notifyAllFragments() {
-        Fragment[] all = {homeFragment, proxiesFragment, rulesFragment, appsFragment};
+        Fragment[] all = {homeFragment, proxiesFragment, rulesFragment, appsFragment, logsFragment};
         for (Fragment f : all) {
             if (f instanceof Refreshable && f.isAdded()) {
                 ((Refreshable) f).refreshUi();
             }
         }
+    }
+
+    public String getCaDir() {
+        return repo.getCaDir().getAbsolutePath();
     }
 
     public void startVpnWithPermission() {
@@ -167,5 +182,18 @@ public class MainActivity extends AppCompatActivity {
         } else {
             startService(intent);
         }
+    }
+
+    public void shareCaCertificate(String certPath) {
+        if (certPath == null || certPath.isEmpty()) return;
+        File file = new File(certPath);
+        if (!file.exists()) return;
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("application/x-x509-ca-cert");
+        share.putExtra(Intent.EXTRA_STREAM, uri);
+        share.putExtra(Intent.EXTRA_SUBJECT, "Proxitor Root CA Certificate");
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(share, "Export Proxitor Root CA (.crt)"));
     }
 }

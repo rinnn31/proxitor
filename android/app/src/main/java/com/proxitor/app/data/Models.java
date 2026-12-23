@@ -322,6 +322,16 @@ public final class Models {
         public String detail = "";
     }
 
+    public static class CAInfo {
+        public boolean ok = false;
+        @SerializedName("cert_path")
+        public String certPath = "";
+        public String fingerprint = "";
+        @SerializedName("cert_pem")
+        public String certPem = "";
+        public String error = "";
+    }
+
     public static class ProxyTestRequest {
         public ProxyProfile proxy;
         @SerializedName("target_host")
