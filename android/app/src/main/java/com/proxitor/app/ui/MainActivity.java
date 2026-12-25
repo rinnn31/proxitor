@@ -23,6 +23,7 @@ import com.proxitor.app.R;
 import com.proxitor.app.data.ConfigRepository;
 import com.proxitor.app.data.Models.AppConfigState;
 import com.proxitor.app.vpn.ProxitorVpnService;
+import com.proxitor.app.vpn.VpnStateHolder;
 
 import java.io.File;
 
@@ -54,6 +55,11 @@ public class MainActivity extends AppCompatActivity {
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
             });
 
+    private final VpnStateHolder.ConfigListener externalConfigListener = () -> {
+        configState = repo.load();
+        notifyAllFragments();
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -61,6 +67,7 @@ public class MainActivity extends AppCompatActivity {
 
         repo = new ConfigRepository(this);
         configState = repo.load();
+        VpnStateHolder.addConfigListener(externalConfigListener);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -195,5 +202,11 @@ public class MainActivity extends AppCompatActivity {
         share.putExtra(Intent.EXTRA_SUBJECT, "Proxitor Root CA Certificate");
         share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivity(Intent.createChooser(share, "Export Proxitor Root CA (.crt)"));
+    }
+
+    @Override
+    protected void onDestroy() {
+        VpnStateHolder.removeConfigListener(externalConfigListener);
+        super.onDestroy();
     }
 }

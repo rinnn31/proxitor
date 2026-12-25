@@ -18,8 +18,13 @@ public final class VpnStateHolder {
         void onStateChanged();
     }
 
+    public interface ConfigListener {
+        void onConfigChanged();
+    }
+
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<ConfigListener> CONFIG_LISTENERS = new CopyOnWriteArrayList<>();
 
     private static volatile boolean running = false;
     private static volatile String statusMessage = "Disconnected";
@@ -40,6 +45,26 @@ public final class VpnStateHolder {
         if (listener != null) {
             LISTENERS.remove(listener);
         }
+    }
+
+    public static void addConfigListener(ConfigListener listener) {
+        if (listener != null) {
+            CONFIG_LISTENERS.addIfAbsent(listener);
+        }
+    }
+
+    public static void removeConfigListener(ConfigListener listener) {
+        if (listener != null) {
+            CONFIG_LISTENERS.remove(listener);
+        }
+    }
+
+    public static void notifyConfigChanged() {
+        MAIN_HANDLER.post(() -> {
+            for (ConfigListener l : CONFIG_LISTENERS) {
+                l.onConfigChanged();
+            }
+        });
     }
 
     private static void notifyListeners() {

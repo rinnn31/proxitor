@@ -38,6 +38,7 @@ public class ProxitorVpnService extends VpnService {
 
     public static final String ACTION_START = "com.proxitor.app.ACTION_START";
     public static final String ACTION_STOP = "com.proxitor.app.ACTION_STOP";
+    public static final String ACTION_RESTART = "com.proxitor.app.ACTION_RESTART";
     public static final String ACTION_RELOAD_RULES = "com.proxitor.app.ACTION_RELOAD_RULES";
 
     private static final String CHANNEL_ID = "proxitor_vpn_channel";
@@ -68,6 +69,11 @@ public class ProxitorVpnService extends VpnService {
                 String rulesJson = ConfigRepository.exportRulesJson(state.rules);
                 ProxitorNative.nativeReloadRules(rulesJson);
             });
+            return START_STICKY;
+        }
+        if (ACTION_RESTART.equals(action)) {
+            startForeground(NOTIFICATION_ID, buildNotification("Restarting Proxitor tunnel..."));
+            worker.execute(this::startTunnel);
             return START_STICKY;
         }
         startForeground(NOTIFICATION_ID, buildNotification("Starting Proxitor tunnel..."));

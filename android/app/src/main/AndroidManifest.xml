@@ -47,5 +47,14 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver
+            android:name=".adb.AdbCommandReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.proxitor.app.ADB_CMD" />
+            </intent-filter>
+        </receiver>
+
     </application>
 </manifest>
