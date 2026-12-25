@@ -9,4 +9,5 @@
     <color name="md_error">#F28B82</color>
     <color name="md_on_surface">#E8EAED</color>
     <color name="md_on_surface_variant">#9AA0A6</color>
+    <color name="ic_launcher_background">#1C1F26</color>
 </resources>
