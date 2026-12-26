@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 108 108" role="img" aria-label="Proxitor Icon">
+  <rect width="108" height="108" rx="24" fill="#1C1F26"/>
+  <g transform="translate(54 54) scale(0.92) translate(-54 -54)">
+    <!-- Main abstract P-Gate shape -->
+    <path fill="#E8EAED" d="M33,80 V28 H58 C69.5,28 77,35.2 77,45.5 C77,55.8 69.5,63 58,63 H49 V52 H57.5 C62.8,52 66,49.3 66,45.5 C66,41.7 62.8,39 57.5,39 H44 V80 Z"/>
+    <!-- Accent routing bar -->
+    <path fill="#8AB4F8" d="M54,69 H73 A2,2 0 0 1 75,71 V78 A2,2 0 0 1 73,80 H54 A2,2 0 0 1 52,78 V71 A2,2 0 0 1 54,69 Z"/>
+  </g>
+</svg>
