@@ -1,16 +1,20 @@
 package com.proxitor.app.ui;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -41,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class HomeFragment extends Fragment implements MainActivity.Refreshable {
 
+    private static final String GITHUB_URL = "https://github.com/rinnn31/proxitor";
     private static final ExecutorService PROBE_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean PROBE_IN_FLIGHT = new AtomicBoolean(false);
 
@@ -162,6 +167,17 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
             AppConfigState st = act.getConfig();
             st.mitm.autoBypassPinningErrors = checked;
             act.updateConfig(st);
+        });
+
+        TextView tvAppVersion = view.findViewById(R.id.tvAppVersion);
+        TextView tvGithubLink = view.findViewById(R.id.tvGithubLink);
+        tvAppVersion.setText(resolveAppVersion(requireContext()));
+        tvGithubLink.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL)));
+            } catch (Exception e) {
+                Toast.makeText(requireContext(), GITHUB_URL, Toast.LENGTH_SHORT).show();
+            }
         });
 
         refreshUi();
@@ -440,6 +456,19 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
             return (host != null && !host.isEmpty()) ? host : "Automatic";
         } catch (Exception ignored) {
             return null;
+        }
+    }
+
+    private static String resolveAppVersion(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            String name = (pi.versionName != null && !pi.versionName.isEmpty()) ? pi.versionName : "1.0.0";
+            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pi.getLongVersionCode()
+                    : pi.versionCode;
+            return "v" + name + " (" + code + ")";
+        } catch (Exception ignored) {
+            return "v1.0.0";
         }
     }
 
