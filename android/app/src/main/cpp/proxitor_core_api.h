@@ -20,6 +20,7 @@ extern char* ProxitorReloadRules(char* rulesJson);
 extern char* ProxitorGetStats(void);
 extern char* ProxitorEnsureCA(char* caDir);
 extern char* ProxitorTestProxy(char* proxyJson);
+extern char* ProxitorProbeNetwork(char* probeJson);
 extern void ProxitorFreeString(char* s);
 
 #ifdef __cplusplus

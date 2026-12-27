@@ -280,6 +280,24 @@ func ProxitorTestProxy(proxyJson *C.char) *C.char {
 	return C.CString(string(raw))
 }
 
+//export ProxitorProbeNetwork
+func ProxitorProbeNetwork(probeJson *C.char) *C.char {
+	var req engine.ProbeRequest
+	if err := json.Unmarshal([]byte(C.GoString(probeJson)), &req); err != nil {
+		raw, _ := json.Marshal(engine.ProbeResult{OK: false, Error: err.Error()})
+		return C.CString(string(raw))
+	}
+	br := newCgoBridge()
+	defer br.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
+	defer cancel()
+
+	res := engine.ProbeNetwork(ctx, req, br)
+	raw, _ := json.Marshal(res)
+	return C.CString(string(raw))
+}
+
 //export ProxitorFreeString
 func ProxitorFreeString(s *C.char) {
 	if s != nil {

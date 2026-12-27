@@ -45,6 +45,8 @@ public class ProxitorVpnService extends VpnService {
     private static final int NOTIFICATION_ID = 1001;
     private static final String TUN_ADDRESS = "10.233.0.1";
     private static final String TUN_DNS = "10.233.0.2";
+    private static final String TUN_ADDRESS_V6 = "fd00:233::1";
+    private static final String TUN_DNS_V6 = "fd00:233::2";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService statsScheduler = Executors.newSingleThreadScheduledExecutor();
@@ -93,6 +95,15 @@ public class ProxitorVpnService extends VpnService {
                 .addAddress(TUN_ADDRESS, 24)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer(TUN_DNS);
+
+        // Capture IPv6 traffic into the TUN interface so IPv6 connections cannot leak
+        // outside the VPN tunnel on dual-stack mobile/Wi-Fi networks.
+        try {
+            builder.addAddress(TUN_ADDRESS_V6, 128)
+                    .addRoute("::", 0)
+                    .addDnsServer(TUN_DNS_V6);
+        } catch (Exception ignored) {
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false);

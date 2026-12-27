@@ -1,6 +1,11 @@
 package com.proxitor.app.ui;
 
+import android.content.Context;
 import android.content.res.ColorStateList;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -16,23 +21,44 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.proxitor.app.R;
+import com.proxitor.app.data.ConfigRepository;
 import com.proxitor.app.data.Models.AppConfigState;
+import com.proxitor.app.data.Models.DNSLeakInfo;
 import com.proxitor.app.data.Models.EngineStats;
+import com.proxitor.app.data.Models.IPProbeInfo;
+import com.proxitor.app.data.Models.NetworkProbeRequest;
+import com.proxitor.app.data.Models.NetworkProbeResult;
 import com.proxitor.app.data.Models.ProxyProfile;
+import com.proxitor.app.nativebridge.ProxitorNative;
 import com.proxitor.app.vpn.VpnStateHolder;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class HomeFragment extends Fragment implements MainActivity.Refreshable {
 
+    private static final ExecutorService PROBE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean PROBE_IN_FLIGHT = new AtomicBoolean(false);
+
     private TextView tvVpnTitle, tvStatusMsg, tvActiveProxy;
     private MaterialButton btnToggleVpn;
-    private TextView tvStatUp, tvStatDown, tvStatTcp, tvStatUdp, tvStatBlocked, tvStatMitm;
+
+    private MaterialButton btnProbeNetwork;
+    private TextView tvStatUp, tvStatDown;
+    private TextView tvDirectIpv4, tvDirectIpv6, tvProxyIpv4, tvProxyIpv6;
+    private TextView tvDnsLeakStatus, tvDnsLeakDetail, tvIpv6TunnelStatus;
+    private TextView tvPrivateDnsWarn, tvProbeTimestamp;
+
     private Chip chipRouteProxy, chipRouteDirect, chipRouteBlock;
     private MaterialSwitch swDnsFakeIp, swMitmEnabled, swMitmGlobal, swDropQuic, swAutoBypassPinning;
     private TextView tvDnsSubtitle;
 
     private boolean binding = false;
+    private String lastProbeContextKey = null;
 
     private final VpnStateHolder.Listener vpnListener = this::refreshUi;
 
@@ -52,12 +78,18 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
         tvActiveProxy = view.findViewById(R.id.tvActiveProxy);
         btnToggleVpn = view.findViewById(R.id.btnToggleVpn);
 
+        btnProbeNetwork = view.findViewById(R.id.btnProbeNetwork);
         tvStatUp = view.findViewById(R.id.tvStatUp);
         tvStatDown = view.findViewById(R.id.tvStatDown);
-        tvStatTcp = view.findViewById(R.id.tvStatTcp);
-        tvStatUdp = view.findViewById(R.id.tvStatUdp);
-        tvStatBlocked = view.findViewById(R.id.tvStatBlocked);
-        tvStatMitm = view.findViewById(R.id.tvStatMitm);
+        tvDirectIpv4 = view.findViewById(R.id.tvDirectIpv4);
+        tvDirectIpv6 = view.findViewById(R.id.tvDirectIpv6);
+        tvProxyIpv4 = view.findViewById(R.id.tvProxyIpv4);
+        tvProxyIpv6 = view.findViewById(R.id.tvProxyIpv6);
+        tvDnsLeakStatus = view.findViewById(R.id.tvDnsLeakStatus);
+        tvDnsLeakDetail = view.findViewById(R.id.tvDnsLeakDetail);
+        tvIpv6TunnelStatus = view.findViewById(R.id.tvIpv6TunnelStatus);
+        tvPrivateDnsWarn = view.findViewById(R.id.tvPrivateDnsWarn);
+        tvProbeTimestamp = view.findViewById(R.id.tvProbeTimestamp);
 
         chipRouteProxy = view.findViewById(R.id.chipRouteProxy);
         chipRouteDirect = view.findViewById(R.id.chipRouteDirect);
@@ -79,6 +111,8 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
                 act.startVpnWithPermission();
             }
         });
+
+        btnProbeNetwork.setOnClickListener(v -> triggerNetworkProbe());
 
         chipRouteProxy.setOnClickListener(v -> setDefaultRoute("proxy"));
         chipRouteDirect.setOnClickListener(v -> setDefaultRoute("direct"));
@@ -131,6 +165,10 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
         });
 
         refreshUi();
+
+        if (VpnStateHolder.getProbeResult() == null && !VpnStateHolder.isProbing()) {
+            triggerNetworkProbe();
+        }
     }
 
     private void setDefaultRoute(String action) {
@@ -140,6 +178,45 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
         AppConfigState st = act.getConfig();
         st.defaultAction = action;
         act.updateConfig(st);
+    }
+
+    private void triggerNetworkProbe() {
+        MainActivity act = (MainActivity) getActivity();
+        if (act == null) return;
+        if (!PROBE_IN_FLIGHT.compareAndSet(false, true)) {
+            return;
+        }
+
+        AppConfigState cfg = act.getConfig();
+        NetworkProbeRequest req = new NetworkProbeRequest();
+        req.vpnRunning = VpnStateHolder.isRunning();
+        ProxyProfile activeProxy = cfg.getSelectedProxy();
+        req.proxy = activeProxy != null ? activeProxy.copy() : null;
+        req.defaultAction = cfg.defaultAction;
+        req.dns = cfg.dns != null ? cfg.dns.copy() : new com.proxitor.app.data.Models.DNSConfig();
+        final String reqJson = ConfigRepository.GSON.toJson(req);
+
+        VpnStateHolder.setProbing(true);
+        PROBE_EXECUTOR.execute(() -> {
+            try {
+                String raw = ProxitorNative.nativeProbeNetwork(reqJson);
+                NetworkProbeResult result = ConfigRepository.GSON.fromJson(raw, NetworkProbeResult.class);
+                if (result == null) {
+                    result = new NetworkProbeResult();
+                    result.ok = false;
+                    result.error = "Empty probe response";
+                }
+                VpnStateHolder.setProbeResult(result);
+            } catch (Throwable t) {
+                NetworkProbeResult err = new NetworkProbeResult();
+                err.ok = false;
+                err.error = t.getMessage() != null ? t.getMessage() : "Probe failed";
+                err.checkedAtMs = System.currentTimeMillis();
+                VpnStateHolder.setProbeResult(err);
+            } finally {
+                PROBE_IN_FLIGHT.set(false);
+            }
+        });
     }
 
     @Override
@@ -166,8 +243,20 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
         String status = VpnStateHolder.getStatusMessage();
         EngineStats stats = VpnStateHolder.getStats();
 
+        String contextKey = running + "|" + cfg.defaultAction + "|" + cfg.selectedProxyId
+                + "|" + (cfg.dns != null && cfg.dns.enabled && cfg.dns.fakeIpEnabled);
+        if (lastProbeContextKey != null && !lastProbeContextKey.equals(contextKey)) {
+            lastProbeContextKey = contextKey;
+            triggerNetworkProbe();
+        } else if (lastProbeContextKey == null) {
+            lastProbeContextKey = contextKey;
+        }
+
         int primaryColor = ContextCompat.getColor(requireContext(), R.color.md_primary);
+        int safeColor = ContextCompat.getColor(requireContext(), R.color.md_tertiary);
+        int warningColor = ContextCompat.getColor(requireContext(), R.color.md_warning);
         int errorColor = ContextCompat.getColor(requireContext(), R.color.md_error);
+        int textColor = ContextCompat.getColor(requireContext(), R.color.md_on_surface);
         int mutedColor = ContextCompat.getColor(requireContext(), R.color.md_on_surface_variant);
 
         tvVpnTitle.setText(running ? "VPN ACTIVE" : "VPN STOPPED");
@@ -188,12 +277,63 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
         btnToggleVpn.setText(running ? "Disconnect VPN" : "Connect VPN");
         btnToggleVpn.setBackgroundTintList(ColorStateList.valueOf(running ? errorColor : primaryColor));
 
-        tvStatUp.setText("Up: " + formatBytes(stats.bytesUp));
-        tvStatDown.setText("Down: " + formatBytes(stats.bytesDown));
-        tvStatTcp.setText("TCP: " + stats.activeTcp + " (" + stats.totalTcp + ")");
-        tvStatUdp.setText("UDP: " + stats.activeUdp + " (" + stats.totalUdp + ")");
-        tvStatBlocked.setText("Blocked: " + stats.blockedCount);
-        tvStatMitm.setText("MITM: " + stats.mitmCount);
+        // Live Up / Down Bytes + Speed
+        long upRate = VpnStateHolder.getUpRateBps();
+        long downRate = VpnStateHolder.getDownRateBps();
+        tvStatUp.setText("↑ " + formatBytes(stats.bytesUp) + " (" + formatBytes(upRate) + "/s)");
+        tvStatDown.setText("↓ " + formatBytes(stats.bytesDown) + " (" + formatBytes(downRate) + "/s)");
+
+        // Probe state & results
+        boolean probing = VpnStateHolder.isProbing();
+        btnProbeNetwork.setEnabled(!probing);
+        btnProbeNetwork.setText(probing ? "Checking..." : "Check");
+
+        NetworkProbeResult probe = VpnStateHolder.getProbeResult();
+        if (probe != null) {
+            bindIpRow(tvDirectIpv4, probe.directIpv4, textColor, mutedColor);
+            bindIpRow(tvDirectIpv6, probe.directIpv6, textColor, mutedColor);
+            bindIpRow(tvProxyIpv4, probe.proxyIpv4, primaryColor, mutedColor);
+            bindIpRow(tvProxyIpv6, probe.proxyIpv6, primaryColor, mutedColor);
+            bindDnsLeak(probe.dnsLeak, safeColor, warningColor, errorColor, mutedColor);
+
+            if (probe.checkedAtMs > 0) {
+                String timeStr = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(probe.checkedAtMs));
+                tvProbeTimestamp.setText(probing
+                        ? "Refreshing IP & DNS leak checks..."
+                        : "Last checked: " + timeStr);
+            } else if (probe.error != null && !probe.error.isEmpty()) {
+                tvProbeTimestamp.setText("Probe error: " + probe.error);
+            }
+        } else {
+            tvDirectIpv4.setText(probing ? "Checking..." : "—");
+            tvDirectIpv6.setText(probing ? "Checking..." : "—");
+            tvProxyIpv4.setText(probing ? "Checking..." : "—");
+            tvProxyIpv6.setText(probing ? "Checking..." : "—");
+            tvDnsLeakStatus.setText(probing ? "Checking..." : "Not checked");
+            tvDnsLeakStatus.setTextColor(mutedColor);
+            tvDnsLeakDetail.setVisibility(View.GONE);
+            tvProbeTimestamp.setText(probing
+                    ? "Running Direct/Proxy IP & DNS leak checks..."
+                    : "Tap Check to inspect Direct/Proxy IPs & DNS leak");
+        }
+
+        // IPv6 TUN protection indicator
+        if (running) {
+            tvIpv6TunnelStatus.setText("Protected (::/0 captured in TUN)");
+            tvIpv6TunnelStatus.setTextColor(safeColor);
+        } else {
+            tvIpv6TunnelStatus.setText("Ready (::/0 route enabled on connect)");
+            tvIpv6TunnelStatus.setTextColor(mutedColor);
+        }
+
+        // Android Private DNS (DoT) warning
+        String privateDns = detectPrivateDnsServer(requireContext());
+        if (privateDns != null) {
+            tvPrivateDnsWarn.setVisibility(View.VISIBLE);
+            tvPrivateDnsWarn.setText("⚠ Android Private DNS active (" + privateDns + ") — may bypass VPN UDP/53");
+        } else {
+            tvPrivateDnsWarn.setVisibility(View.GONE);
+        }
 
         binding = true;
         chipRouteProxy.setChecked("proxy".equals(cfg.defaultAction));
@@ -207,6 +347,100 @@ public class HomeFragment extends Fragment implements MainActivity.Refreshable {
         swDropQuic.setChecked(cfg.mitm.dropQuicOnMitm);
         swAutoBypassPinning.setChecked(cfg.mitm.autoBypassPinningErrors);
         binding = false;
+    }
+
+    private static void bindIpRow(TextView tv, IPProbeInfo info, int activeColor, int mutedColor) {
+        if (info == null) {
+            tv.setText("—");
+            tv.setTextColor(mutedColor);
+            return;
+        }
+        if (info.ip != null && !info.ip.isEmpty()) {
+            StringBuilder sb = new StringBuilder(info.ip);
+            StringBuilder meta = new StringBuilder();
+            if (info.country != null && !info.country.isEmpty()) {
+                meta.append(info.country);
+            }
+            if (info.isp != null && !info.isp.isEmpty()) {
+                if (meta.length() > 0) meta.append(" • ");
+                meta.append(info.isp);
+            }
+            if (info.latencyMs > 0) {
+                if (meta.length() > 0) meta.append(" • ");
+                meta.append(info.latencyMs).append("ms");
+            }
+            if (meta.length() > 0) {
+                sb.append(" (").append(meta).append(")");
+            }
+            tv.setText(sb.toString());
+            tv.setTextColor(activeColor);
+        } else {
+            String err = (info.error != null && !info.error.isEmpty()) ? info.error : "Unavailable";
+            tv.setText(err);
+            tv.setTextColor(mutedColor);
+        }
+    }
+
+    private void bindDnsLeak(DNSLeakInfo dns, int safeColor, int warningColor, int errorColor, int mutedColor) {
+        if (dns == null) {
+            tvDnsLeakStatus.setText("Unknown");
+            tvDnsLeakStatus.setTextColor(mutedColor);
+            tvDnsLeakDetail.setVisibility(View.GONE);
+            return;
+        }
+        String st = dns.status != null ? dns.status.toLowerCase(Locale.US) : "unknown";
+        String summary = (dns.summary != null && !dns.summary.isEmpty()) ? dns.summary : st;
+        switch (st) {
+            case "safe":
+                tvDnsLeakStatus.setText("SAFE • " + summary);
+                tvDnsLeakStatus.setTextColor(safeColor);
+                break;
+            case "leaked":
+                tvDnsLeakStatus.setText("LEAKED • " + summary);
+                tvDnsLeakStatus.setTextColor(errorColor);
+                break;
+            case "warning":
+            case "direct":
+                tvDnsLeakStatus.setText(st.toUpperCase(Locale.US) + " • " + summary);
+                tvDnsLeakStatus.setTextColor(warningColor);
+                break;
+            case "disconnected":
+                tvDnsLeakStatus.setText(summary);
+                tvDnsLeakStatus.setTextColor(mutedColor);
+                break;
+            default:
+                tvDnsLeakStatus.setText(summary);
+                tvDnsLeakStatus.setTextColor(mutedColor);
+                break;
+        }
+
+        if (dns.dnsServerIp != null && !dns.dnsServerIp.isEmpty()) {
+            StringBuilder detail = new StringBuilder("Resolver: ").append(dns.dnsServerIp);
+            if (dns.dnsGeo != null && !dns.dnsGeo.isEmpty()) {
+                detail.append(" (").append(dns.dnsGeo).append(")");
+            }
+            tvDnsLeakDetail.setVisibility(View.VISIBLE);
+            tvDnsLeakDetail.setText(detail.toString());
+        } else {
+            tvDnsLeakDetail.setVisibility(View.GONE);
+        }
+    }
+
+    @Nullable
+    private static String detectPrivateDnsServer(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return null;
+            LinkProperties lp = cm.getLinkProperties(active);
+            if (lp == null || !lp.isPrivateDnsActive()) return null;
+            String host = lp.getPrivateDnsServerName();
+            return (host != null && !host.isEmpty()) ? host : "Automatic";
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static String formatBytes(long bytes) {

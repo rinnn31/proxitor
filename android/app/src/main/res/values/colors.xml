@@ -6,7 +6,9 @@
     <color name="md_primary">#8AB4F8</color>
     <color name="md_on_primary">#0B1E3D</color>
     <color name="md_tertiary">#81C995</color>
+    <color name="md_warning">#FDD663</color>
     <color name="md_error">#F28B82</color>
+    <color name="md_divider">#323440</color>
     <color name="md_on_surface">#E8EAED</color>
     <color name="md_on_surface_variant">#9AA0A6</color>
     <color name="ic_launcher_background">#1C1F26</color>

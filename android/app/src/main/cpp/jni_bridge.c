@@ -259,3 +259,19 @@ Java_com_proxitor_app_nativebridge_ProxitorNative_nativeTestProxy(
     ProxitorFreeString(jsonStr);
     return jRes;
 }
+
+JNIEXPORT jstring JNICALL
+Java_com_proxitor_app_nativebridge_ProxitorNative_nativeProbeNetwork(
+    JNIEnv* env, jclass clazz, jstring probeJson
+) {
+    (void)clazz;
+    const char* utf = (*env)->GetStringUTFChars(env, probeJson, NULL);
+    char* jsonStr = ProxitorProbeNetwork((char*)utf);
+    (*env)->ReleaseStringUTFChars(env, probeJson, utf);
+    if (!jsonStr) {
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"null probe response\"}");
+    }
+    jstring jRes = (*env)->NewStringUTF(env, jsonStr);
+    ProxitorFreeString(jsonStr);
+    return jRes;
+}

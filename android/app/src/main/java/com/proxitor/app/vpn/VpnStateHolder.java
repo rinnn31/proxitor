@@ -4,6 +4,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.proxitor.app.data.Models.EngineStats;
+import com.proxitor.app.data.Models.NetworkProbeResult;
 import com.proxitor.app.data.Models.TrafficEvent;
 
 import java.util.ArrayList;
@@ -29,6 +30,11 @@ public final class VpnStateHolder {
     private static volatile boolean running = false;
     private static volatile String statusMessage = "Disconnected";
     private static volatile EngineStats stats = new EngineStats();
+    private static volatile long upRateBps = 0;
+    private static volatile long downRateBps = 0;
+    private static volatile long lastStatsTsMs = 0;
+    private static volatile boolean probing = false;
+    private static volatile NetworkProbeResult probeResult = null;
     private static final Object EVENTS_LOCK = new Object();
     private static List<TrafficEvent> events = new ArrayList<>();
 
@@ -87,6 +93,33 @@ public final class VpnStateHolder {
         return stats;
     }
 
+    public static long getUpRateBps() {
+        return upRateBps;
+    }
+
+    public static long getDownRateBps() {
+        return downRateBps;
+    }
+
+    public static boolean isProbing() {
+        return probing;
+    }
+
+    public static NetworkProbeResult getProbeResult() {
+        return probeResult;
+    }
+
+    public static void setProbing(boolean inProgress) {
+        probing = inProgress;
+        notifyListeners();
+    }
+
+    public static void setProbeResult(NetworkProbeResult result) {
+        probeResult = result;
+        probing = false;
+        notifyListeners();
+    }
+
     public static List<TrafficEvent> getEvents() {
         synchronized (EVENTS_LOCK) {
             return Collections.unmodifiableList(new ArrayList<>(events));
@@ -100,12 +133,29 @@ public final class VpnStateHolder {
             EngineStats zero = new EngineStats();
             zero.running = false;
             stats = zero;
+            upRateBps = 0;
+            downRateBps = 0;
+            lastStatsTsMs = 0;
         }
         notifyListeners();
     }
 
     public static void updateStats(EngineStats newStats) {
         if (newStats != null) {
+            long now = System.currentTimeMillis();
+            EngineStats prev = stats;
+            long prevTs = lastStatsTsMs;
+            if (prev != null && prevTs > 0 && now > prevTs) {
+                long elapsedMs = now - prevTs;
+                long dUp = Math.max(0L, newStats.bytesUp - prev.bytesUp);
+                long dDown = Math.max(0L, newStats.bytesDown - prev.bytesDown);
+                upRateBps = (dUp * 1000L) / elapsedMs;
+                downRateBps = (dDown * 1000L) / elapsedMs;
+            } else {
+                upRateBps = 0;
+                downRateBps = 0;
+            }
+            lastStatsTsMs = now;
             stats = newStats;
             notifyListeners();
         }

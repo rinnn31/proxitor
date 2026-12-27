@@ -351,6 +351,60 @@ public final class Models {
         public String error = "";
     }
 
+    public static class NetworkProbeRequest {
+        @SerializedName("vpn_running")
+        public boolean vpnRunning = false;
+        public ProxyProfile proxy;
+        @SerializedName("default_action")
+        public String defaultAction = "proxy";
+        public DNSConfig dns = new DNSConfig();
+    }
+
+    public static class IPProbeInfo {
+        public String ip = "";
+        public String country = "";
+        public String isp = "";
+        @SerializedName("latency_ms")
+        public long latencyMs = 0;
+        public String error = "";
+    }
+
+    public static class DNSLeakInfo {
+        public String status = "unknown";
+        public String summary = "";
+        @SerializedName("dns_server_ip")
+        public String dnsServerIp = "";
+        @SerializedName("dns_geo")
+        public String dnsGeo = "";
+        @SerializedName("edns_ip")
+        public String ednsIp = "";
+        @SerializedName("edns_geo")
+        public String ednsGeo = "";
+        @SerializedName("direct_dns_ip")
+        public String directDnsIp = "";
+        @SerializedName("direct_dns_geo")
+        public String directDnsGeo = "";
+        @SerializedName("fake_ip_enabled")
+        public boolean fakeIpEnabled = false;
+    }
+
+    public static class NetworkProbeResult {
+        public boolean ok = false;
+        @SerializedName("direct_ipv4")
+        public IPProbeInfo directIpv4 = new IPProbeInfo();
+        @SerializedName("direct_ipv6")
+        public IPProbeInfo directIpv6 = new IPProbeInfo();
+        @SerializedName("proxy_ipv4")
+        public IPProbeInfo proxyIpv4 = new IPProbeInfo();
+        @SerializedName("proxy_ipv6")
+        public IPProbeInfo proxyIpv6 = new IPProbeInfo();
+        @SerializedName("dns_leak")
+        public DNSLeakInfo dnsLeak = new DNSLeakInfo();
+        @SerializedName("checked_at_ms")
+        public long checkedAtMs = 0;
+        public String error = "";
+    }
+
     public static List<String> safeList(List<String> list) {
         return list != null ? list : Collections.emptyList();
     }

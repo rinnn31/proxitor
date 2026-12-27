@@ -90,6 +90,40 @@ func (r *ProtectedResolver) Resolve(ctx context.Context, host string) (netip.Add
 	return ip, nil
 }
 
+// ResolveIPv4 resolves a hostname strictly to an IPv4 A record over protected sockets (bypassing cache).
+func (r *ProtectedResolver) ResolveIPv4(ctx context.Context, host string) (netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		u := ip.Unmap()
+		if u.Is4() {
+			return u, nil
+		}
+		return netip.Addr{}, fmt.Errorf("expected ipv4 address, got %s", host)
+	}
+	key := normalizeDNSName(host)
+	if key == "" {
+		return netip.Addr{}, errors.New("dns resolve ipv4: empty host")
+	}
+	ip, _, err := r.queryType(ctx, key, dnsmessage.TypeA)
+	return ip, err
+}
+
+// ResolveIPv6 resolves a hostname strictly to an IPv6 AAAA record over protected sockets (bypassing cache).
+func (r *ProtectedResolver) ResolveIPv6(ctx context.Context, host string) (netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		u := ip.Unmap()
+		if u.Is6() {
+			return u, nil
+		}
+		return netip.Addr{}, fmt.Errorf("expected ipv6 address, got %s", host)
+	}
+	key := normalizeDNSName(host)
+	if key == "" {
+		return netip.Addr{}, errors.New("dns resolve ipv6: empty host")
+	}
+	ip, _, err := r.queryType(ctx, key, dnsmessage.TypeAAAA)
+	return ip, err
+}
+
 func (r *ProtectedResolver) queryType(ctx context.Context, domain string, qtype dnsmessage.Type) (netip.Addr, time.Duration, error) {
 	name, err := dnsmessage.NewName(domain + ".")
 	if err != nil {

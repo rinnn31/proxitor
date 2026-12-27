@@ -19,4 +19,5 @@ public final class ProxitorNative {
     public static native String nativeGetStats();
     public static native String nativeEnsureCA(String caDir);
     public static native String nativeTestProxy(String proxyJson);
+    public static native String nativeProbeNetwork(String probeJson);
 }
